@@ -1,35 +1,23 @@
 import { FileSystemAdapter, Notice, Plugin, TAbstractFile, TFile, apiVersion, requestUrl } from "obsidian";
 import { hostname } from "os";
-import { activityState, backoffMs, type ActivityState } from "./core/activity";
-import { AwClient, AwError, type HttpFn } from "./core/aw-client";
+import { activityState, type ActivityState } from "./core/activity";
+import { AwClient, type HttpFn } from "./core/aw-client";
 import {
-	ACTIVITY_BUCKET_TYPE,
-	FILE_EVENT_BUCKET_TYPE,
-	WATCHER_NAME,
 	activityBucketId,
-	activityEvent,
 	compilePatterns,
 	compileProjectRules,
 	fileEvent,
-	fileEventBucketId,
 	isExcluded,
-	pulsetimeFor,
-	closingEvent,
-	type AwEvent,
 	type EnvInfo,
 	type FileEventKind,
 	type FileInfo,
 } from "./core/events";
 import { normalizeSettings, type WatcherSettings } from "./core/settings";
+import { Watcher, normalizePendingEvents, type Clock, type Connection } from "./core/watcher";
 import { LinkActivityWatcherSettingTab } from "./settings-tab";
 
-type Connection = "connecting" | "online" | "offline";
-
-// File events that happen while the server is down are kept (up to this many)
-// and inserted once it is back. Heartbeats are not kept: they describe "now".
-const MAX_PENDING_FILE_EVENTS = 200;
-
 // requestUrl runs in the main process, so localhost calls are not subject to CORS.
+// It has no timeout of its own; AwClient races it against REQUEST_TIMEOUT_MS.
 const obsidianHttp: HttpFn = async (req) => {
 	const res = await requestUrl({
 		url: req.url,
@@ -41,31 +29,52 @@ const obsidianHttp: HttpFn = async (req) => {
 	return { status: res.status, text: res.text };
 };
 
+const windowClock: Clock = {
+	now: () => Date.now(),
+	setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+	clearTimeout: (id) => window.clearTimeout(id as number),
+	setInterval: (fn, ms) => window.setInterval(fn, ms),
+	clearInterval: (id) => window.clearInterval(id as number),
+};
+
 // Obsidian requires the plugin class to be the module's default export.
 export default class LinkActivityWatcherPlugin extends Plugin {
 	settings: WatcherSettings = normalizeSettings(null);
-	connection: Connection = "connecting";
-	lastError = "";
 
-	private client = new AwClient(this.settings.serverUrl, obsidianHttp);
+	private watcher: Watcher | null = null;
 	private readonly host = hostname();
 	private excluded: RegExp[] = [];
 	private projectRules: RegExp[] = [];
 	private lastInputAt = Date.now();
 	private readonly docs = new Set<Document>();
-	private heartbeatTimer: number | null = null;
-	private retryTimer: number | null = null;
-	private retryAttempt = 0;
-	private pendingFileEvents: AwEvent[] = [];
-	/** The last activity beat sent, so a note switch can close the note being left. */
-	private lastBeat: AwEvent | null = null;
-	// Requests are chained so heartbeats reach the server in timestamp order.
-	private queue: Promise<void> = Promise.resolve();
 	private statusEl: HTMLElement | null = null;
-	private unloaded = false;
+
+	get connection(): Connection {
+		return this.watcher?.connection ?? "connecting";
+	}
+
+	get lastError(): string {
+		return this.watcher?.lastError ?? "";
+	}
 
 	async onload(): Promise<void> {
-		await this.loadSettings();
+		const data: unknown = await this.loadData();
+		this.applySettings(normalizeSettings(data));
+		const pending = normalizePendingEvents(data !== null && typeof data === "object" ? (data as Record<string, unknown>).pendingFileEvents : undefined);
+		this.watcher = new Watcher(
+			{
+				clock: windowClock,
+				http: obsidianHttp,
+				hostname: this.host,
+				state: () => this.currentState(),
+				paused: () => this.settings.paused,
+				activeFile: () => this.trackableFile(this.app.workspace.getActiveFile()),
+				env: () => this.env(),
+				changed: () => this.renderStatus(),
+				savePending: () => void this.persist(),
+			},
+			{ serverUrl: this.settings.serverUrl, heartbeatSeconds: this.settings.heartbeatSeconds, pending },
+		);
 		this.addSettingTab(new LinkActivityWatcherSettingTab(this.app, this));
 
 		this.statusEl = this.addStatusBarItem();
@@ -85,51 +94,43 @@ export default class LinkActivityWatcherPlugin extends Plugin {
 		this.watchDocument(document);
 		this.registerEvent(this.app.workspace.on("window-open", (win) => this.watchDocument(win.doc)));
 		this.registerEvent(this.app.workspace.on("window-close", (win) => this.docs.delete(win.doc)));
-		this.registerDomEvent(window, "focus", () => this.beat());
+		this.registerDomEvent(window, "focus", () => this.watcher?.beat());
 
-		this.registerEvent(this.app.workspace.on("file-open", () => this.beat()));
+		this.registerEvent(this.app.workspace.on("file-open", () => this.watcher?.beat()));
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.onFileEvent("rename", file, oldPath)));
 		this.registerEvent(this.app.vault.on("delete", (file) => this.onFileEvent("delete", file)));
 		this.app.workspace.onLayoutReady(() => {
 			// The vault fires "create" for every file during startup indexing; only listen afterwards.
 			this.registerEvent(this.app.vault.on("create", (file) => this.onFileEvent("create", file)));
-			this.connect();
+			this.watcher?.start();
 		});
 
-		this.restartHeartbeat();
+		// The watcher owns the heartbeat interval and clears it in dispose().
+		this.watcher.setHeartbeatSeconds(this.settings.heartbeatSeconds);
 		this.renderStatus();
 	}
 
 	onunload(): void {
-		this.unloaded = true;
-		this.clearRetry();
-		if (this.heartbeatTimer !== null) window.clearInterval(this.heartbeatTimer);
+		this.watcher?.dispose();
 		this.docs.clear();
 	}
 
-	async loadSettings(): Promise<void> {
-		this.applySettings(normalizeSettings(await this.loadData()));
-	}
-
 	async updateSettings(patch: Partial<WatcherSettings>): Promise<void> {
-		const prevUrl = this.settings.serverUrl;
-		const prevBeat = this.settings.heartbeatSeconds;
 		this.applySettings(normalizeSettings({ ...this.settings, ...patch }));
-		await this.saveData(this.settings);
-		if (this.settings.heartbeatSeconds !== prevBeat) this.restartHeartbeat();
-		if (this.settings.serverUrl !== prevUrl) this.reconnect();
+		await this.persist();
+		this.watcher?.setHeartbeatSeconds(this.settings.heartbeatSeconds);
+		this.watcher?.setServerUrl(this.settings.serverUrl);
 		this.renderStatus();
 	}
 
 	async setPaused(paused: boolean): Promise<void> {
 		await this.updateSettings({ paused });
 		new Notice(paused ? "ActivityWatch tracking paused" : "ActivityWatch tracking resumed");
-		if (!paused) this.beat();
+		if (!paused) this.watcher?.beat();
 	}
 
 	reconnect(): void {
-		this.retryAttempt = 0;
-		this.connect();
+		this.watcher?.reconnect();
 	}
 
 	// Used by the settings tab's "Test connection" button; does not change state.
@@ -149,10 +150,12 @@ export default class LinkActivityWatcherPlugin extends Plugin {
 		});
 	}
 
+	// data.json holds the settings plus the not-yet-sent file events.
+	private async persist(): Promise<void> {
+		await this.saveData({ ...this.settings, pendingFileEvents: this.watcher?.pendingEvents ?? [] });
+	}
+
 	private applySettings(settings: WatcherSettings): void {
-		// Keep the client unless the URL changed: in-flight requests compare against
-		// this.client, and swapping it would make a pending connect abandon itself.
-		if (settings.serverUrl !== this.settings.serverUrl) this.client = new AwClient(settings.serverUrl, obsidianHttp);
 		this.settings = settings;
 		this.excluded = compilePatterns(settings.excludePatterns);
 		this.projectRules = compileProjectRules(settings.projectRules);
@@ -168,54 +171,6 @@ export default class LinkActivityWatcherPlugin extends Plugin {
 		}
 	}
 
-	private restartHeartbeat(): void {
-		if (this.heartbeatTimer !== null) window.clearInterval(this.heartbeatTimer);
-		this.heartbeatTimer = window.setInterval(() => this.beat(), this.settings.heartbeatSeconds * 1000);
-		this.registerInterval(this.heartbeatTimer);
-	}
-
-	private connect(): void {
-		if (this.unloaded) return;
-		this.clearRetry();
-		this.connection = "connecting";
-		this.renderStatus();
-		const client = this.client;
-		this.enqueue(async () => {
-			try {
-				await client.ensureBucket(activityBucketId(this.host), ACTIVITY_BUCKET_TYPE, WATCHER_NAME, this.host);
-				await client.ensureBucket(fileEventBucketId(this.host), FILE_EVENT_BUCKET_TYPE, WATCHER_NAME, this.host);
-				if (client !== this.client) return; // server URL changed meanwhile; that connect wins
-				this.connection = "online";
-				this.retryAttempt = 0;
-				this.lastError = "";
-				this.renderStatus();
-				await this.flushFileEvents();
-				this.beat();
-			} catch (e) {
-				if (client === this.client) this.goOffline(e);
-			}
-		});
-	}
-
-	private goOffline(e: unknown): void {
-		this.connection = "offline";
-		this.lastError = e instanceof Error ? e.message : String(e);
-		this.renderStatus();
-		this.clearRetry();
-		if (this.unloaded) return;
-		const delay = backoffMs(this.retryAttempt++);
-		this.retryTimer = window.setTimeout(() => this.connect(), delay);
-	}
-
-	private clearRetry(): void {
-		if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
-		this.retryTimer = null;
-	}
-
-	private enqueue(task: () => Promise<void>): void {
-		this.queue = this.queue.then(task, task);
-	}
-
 	private env(): EnvInfo {
 		const adapter = this.app.vault.adapter;
 		const vaultPath = this.settings.sendVaultPath && adapter instanceof FileSystemAdapter ? adapter.getBasePath() : null;
@@ -228,57 +183,12 @@ export default class LinkActivityWatcherPlugin extends Plugin {
 		return { path: file.path, extension: file.extension };
 	}
 
-	private beat(): void {
-		this.renderStatus();
-		if (this.connection !== "online" || this.currentState() !== "active") return;
-		const file = this.trackableFile(this.app.workspace.getActiveFile());
-		if (!file) return;
-		const event = activityEvent(file, this.env(), new Date());
-		const pulsetime = pulsetimeFor(this.settings.heartbeatSeconds);
-		const closing = closingEvent(this.lastBeat, event, pulsetime);
-		this.lastBeat = event;
-		const client = this.client;
-		this.enqueue(async () => {
-			if (this.connection !== "online" || client !== this.client) return;
-			try {
-				if (closing) await client.heartbeat(activityBucketId(this.host), pulsetime, closing);
-				await client.heartbeat(activityBucketId(this.host), pulsetime, event);
-			} catch (e) {
-				this.onSendError(e);
-			}
-		});
-	}
-
 	private onFileEvent(kind: FileEventKind, file: TAbstractFile, oldPath?: string): void {
 		if (!this.settings.trackFileEvents || this.settings.paused) return;
 		const info = this.trackableFile(file);
 		if (!info) return;
 		if (oldPath !== undefined && isExcluded(oldPath, this.excluded)) return;
-		this.pendingFileEvents.push(fileEvent(kind, info, this.env(), new Date(), oldPath));
-		if (this.pendingFileEvents.length > MAX_PENDING_FILE_EVENTS) this.pendingFileEvents.shift();
-		if (this.connection === "online") this.enqueue(() => this.flushFileEvents());
-	}
-
-	private async flushFileEvents(): Promise<void> {
-		if (this.connection !== "online" || this.pendingFileEvents.length === 0) return;
-		const batch = this.pendingFileEvents;
-		this.pendingFileEvents = [];
-		try {
-			await this.client.insert(fileEventBucketId(this.host), batch);
-		} catch (e) {
-			this.pendingFileEvents = [...batch, ...this.pendingFileEvents].slice(-MAX_PENDING_FILE_EVENTS);
-			this.onSendError(e);
-		}
-	}
-
-	private onSendError(e: unknown): void {
-		// Unreachable server, or a bucket deleted from the web UI (404): reconnect recreates it.
-		if (e instanceof AwError && (e.status === null || e.status === 404)) {
-			if (this.connection === "online") this.goOffline(e);
-			return;
-		}
-		this.lastError = e instanceof Error ? e.message : String(e);
-		this.renderStatus();
+		this.watcher?.addFileEvent(fileEvent(kind, info, this.env(), new Date(), oldPath));
 	}
 
 	private renderStatus(): void {

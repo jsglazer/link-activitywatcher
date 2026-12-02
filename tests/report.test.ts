@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MAX_DAILY_PERIODS, buildQuery, buildTree, combineBuckets, dayPeriods, daySlices, formatDuration, obsidianUri, selectBuckets, type MergedEvent } from "../src/core/report";
+import { MAX_DAILY_PERIODS, buildQuery, buildTree, canWidenColumn, combineBuckets, dayPeriods, daySlices, formatDuration, obsidianUri, selectBuckets, type MergedEvent } from "../src/core/report";
+import { activityBucketId } from "../src/core/events";
 
 const ev = (project: string, file: string, duration: number, extra: Record<string, string> = {}): MergedEvent => ({ duration, data: { project, file, ...extra } });
 
@@ -106,5 +107,22 @@ describe("formatting", () => {
 
 	it("builds an obsidian:// open link", () => {
 		expect(obsidianUri("VaultSchar", "Classes/2026-B/Econ - PUBP 720/a&b.md")).toBe("obsidian://open?vault=VaultSchar&file=Classes%2F2026-B%2FEcon%20-%20PUBP%20720%2Fa%26b.md");
+	});
+});
+
+describe("selectBuckets uses activityBucketId", () => {
+	it("finds the bucket the plugin writes, by id alone", () => {
+		const id = activityBucketId("host-1");
+		expect(selectBuckets({ [id]: { id, type: "app.editor.activity" } }, "host-1")).toEqual([id]);
+	});
+});
+
+describe("canWidenColumn", () => {
+	it("only widens a Bootstrap grid column that holds our iframe alone", () => {
+		expect(canWidenColumn("col-md-6 col-lg-4", 1)).toBe(true);
+		expect(canWidenColumn("col-6", 1)).toBe(true);
+		expect(canWidenColumn("col-md-6", 2)).toBe(false);
+		expect(canWidenColumn("card-col-wrapper", 1)).toBe(false);
+		expect(canWidenColumn("", 1)).toBe(false);
 	});
 });

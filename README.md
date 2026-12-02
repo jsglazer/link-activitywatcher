@@ -22,14 +22,14 @@ Heartbeats for the open note go to the bucket `aw-watcher-obsidian_<hostname>` (
 | `project` | Vault name, or the folder name from a **Project from folder** rule |
 | `vault` | Vault name (always) |
 | `language` | File type: Markdown, Canvas, Bases, PDF, Image, Audio, Video, or the upper-cased extension |
-| `projectPath` | Absolute vault folder (can be turned off) |
+| `projectPath` | Absolute vault folder (off by default; turn on in settings) |
 | `editor` / `editorVersion` | `Obsidian` and the Obsidian API version |
 
 A heartbeat is sent when you open a note and then every *N* seconds (default 10) while you are active. aw-server merges consecutive heartbeats for the same note into one event. When you switch notes, the note you are leaving gets one last heartbeat stamped at the moment of the switch, so its event runs right up to it instead of stopping at its last timer heartbeat (which would undercount every visit by up to one interval).
 
 With **Record file events** on, note create / rename / delete events are written to a separate bucket, `aw-watcher-obsidian-fileevents_<hostname>` (type `app.editor.fileevent`, keys as above plus `eventType` and `oldFile` for renames). They live in their own bucket so they never interrupt the activity timeline.
 
-Everything goes to the server URL you configure (default `http://127.0.0.1:5600`). The plugin never contacts anything else.
+Everything goes to the server URL you configure (default `http://127.0.0.1:5600`). The plugin never contacts anything else. If you point it at a host that is not this computer, the settings tab warns you, since note paths would then travel over the network.
 
 ## When it reports
 
@@ -64,7 +64,7 @@ If aw-server is not running when Obsidian starts, or stops later, the plugin kee
 | Record file events | on | Create / rename / delete, in a separate bucket. |
 | Project from folder | none | One folder glob per line (see below). |
 | Excluded paths | none | One glob per line (see below). |
-| Send vault folder path | on | Turns `projectPath` on or off. |
+| Send vault folder path | off | Turns `projectPath` on or off. Off by default because the path usually contains your OS username. |
 
 ### Project from folder
 

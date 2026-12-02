@@ -32,17 +32,32 @@ export interface ServerInfo {
 	testing: boolean;
 }
 
+// A server that accepts the connection but never answers would otherwise stall
+// the plugin's request queue forever. After this long a request counts as
+// unreachable (AwError status null), which sends the plugin offline to retry.
+export const REQUEST_TIMEOUT_MS = 10_000;
+
 export class AwClient {
 	constructor(
 		private readonly baseUrl: string,
 		private readonly http: HttpFn,
+		private readonly timeoutMs: number = REQUEST_TIMEOUT_MS, // 0 = no timeout
 	) {}
+
+	private withTimeout<T>(pending: Promise<T>): Promise<T> {
+		if (!(this.timeoutMs > 0)) return pending;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error(`no reply after ${this.timeoutMs / 1000} s`)), this.timeoutMs);
+		});
+		return Promise.race([pending, timeout]).finally(() => clearTimeout(timer));
+	}
 
 	private async call(method: "GET" | "POST", path: string, body?: unknown): Promise<HttpResponse> {
 		const url = `${this.baseUrl}/api/0/${path}`;
 		let res: HttpResponse;
 		try {
-			res = await this.http({ url, method, body: body === undefined ? undefined : JSON.stringify(body) });
+			res = await this.withTimeout(this.http({ url, method, body: body === undefined ? undefined : JSON.stringify(body) }));
 		} catch (e) {
 			throw new AwError(`Cannot reach ActivityWatch at ${this.baseUrl}: ${e instanceof Error ? e.message : String(e)}`, null);
 		}

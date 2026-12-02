@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, HEARTBEAT_MAX, normalizeServerUrl, normalizeSettings, parsePatterns } from "../src/core/settings";
+import { DEFAULT_SETTINGS, HEARTBEAT_MAX, isLoopbackUrl, normalizeServerUrl, normalizeSettings, parsePatterns } from "../src/core/settings";
 
 describe("normalizeSettings", () => {
 	it("returns defaults for null / garbage", () => {
@@ -33,5 +33,20 @@ describe("parsePatterns", () => {
 	it("drops blanks and comments from text or arrays", () => {
 		expect(parsePatterns("Private/\n\n# note\n  *.secret.md ")).toEqual(["Private/", "*.secret.md"]);
 		expect(parsePatterns(["a", 3, ""])).toEqual(["a"]);
+	});
+});
+
+describe("isLoopbackUrl", () => {
+	it("accepts this computer and rejects everything else", () => {
+		for (const u of ["http://127.0.0.1:5600", "http://localhost:5666", "http://127.1.2.3", "http://[::1]:5600", "http://LOCALHOST", "http://aw.localhost"]) expect(isLoopbackUrl(u), u).toBe(true);
+		for (const u of ["http://192.168.1.5:5600", "http://example.com", "https://128.0.0.1", "http://127.0.0.1.evil.com", "not a url"]) expect(isLoopbackUrl(u), u).toBe(false);
+	});
+});
+
+describe("sendVaultPath default", () => {
+	it("is off for new installs but an explicit choice is kept", () => {
+		expect(DEFAULT_SETTINGS.sendVaultPath).toBe(false);
+		expect(normalizeSettings({}).sendVaultPath).toBe(false);
+		expect(normalizeSettings({ sendVaultPath: true }).sendVaultPath).toBe(true);
 	});
 });

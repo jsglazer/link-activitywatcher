@@ -3,14 +3,21 @@
   // src/core/events.ts
   var WATCHER_NAME = "aw-watcher-obsidian";
   var ACTIVITY_BUCKET_TYPE = "app.editor.activity";
+  function activityBucketId(hostname) {
+    return `${WATCHER_NAME}_${hostname}`;
+  }
 
   // src/core/report.ts
   var DAY_MS = 864e5;
   var MAX_DAILY_PERIODS = 62;
   function selectBuckets(buckets, hostname) {
-    const ours = Object.values(buckets).filter((b) => b.type === ACTIVITY_BUCKET_TYPE && (b.client === WATCHER_NAME || b.id.startsWith(`${WATCHER_NAME}_`)));
-    const forHost = ours.filter((b) => b.hostname === hostname || b.id === `${WATCHER_NAME}_${hostname}`);
+    const prefix = activityBucketId("");
+    const ours = Object.values(buckets).filter((b) => b.type === ACTIVITY_BUCKET_TYPE && (b.client === WATCHER_NAME || b.id.startsWith(prefix)));
+    const forHost = ours.filter((b) => b.hostname === hostname || b.id === activityBucketId(hostname));
     return (forHost.length > 0 ? forHost : ours).map((b) => b.id).sort();
+  }
+  function canWidenColumn(className, iframesInColumn) {
+    return iframesInColumn === 1 && /(?:^|\s)col-(?:(?:xs|sm|md|lg|xl|xxl)-)?(?:\d{1,2}|auto)(?:\s|$)/.test(className);
   }
   function dayPeriods(start, end) {
     const s = Date.parse(start);
@@ -289,13 +296,14 @@
     return list;
   }
   function fitFrame() {
+    var _a;
     const frame = window.frameElement;
     if (!frame) return;
     try {
       frame.style.width = "100%";
       frame.style.border = "0";
-      const col = frame.closest("[class*='col-']");
-      col == null ? void 0 : col.classList.add("col-md-12", "col-lg-12");
+      const col = (_a = frame.parentElement) == null ? void 0 : _a.closest("[class*='col-']");
+      if (col && canWidenColumn(col.className, col.querySelectorAll("iframe").length)) col.classList.add("col-md-12", "col-lg-12");
       const resize = () => frame.style.height = `${document.documentElement.scrollHeight}px`;
       new ResizeObserver(resize).observe(document.body);
       resize();

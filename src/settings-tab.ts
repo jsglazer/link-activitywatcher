@@ -1,5 +1,5 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
-import { DEFAULT_SETTINGS, HEARTBEAT_MAX, HEARTBEAT_MIN, IDLE_MAX, parsePatterns, type WatcherSettings } from "./core/settings";
+import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { DEFAULT_SETTINGS, HEARTBEAT_MAX, HEARTBEAT_MIN, IDLE_MAX, isLoopbackUrl, parsePatterns, type WatcherSettings } from "./core/settings";
 import type LinkActivityWatcherPlugin from "./main";
 
 export class LinkActivityWatcherSettingTab extends PluginSettingTab {
@@ -18,6 +18,14 @@ export class LinkActivityWatcherSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName("Connection").setHeading();
 
 		let resultEl: HTMLElement | null = null;
+		let warningEl: HTMLElement | null = null;
+		const showServerWarning = (): boolean => {
+			const url = this.plugin.settings.serverUrl;
+			const remote = !isLoopbackUrl(url);
+			warningEl?.setText(remote ? remoteWarning(url) : "");
+			warningEl?.toggleClass("mod-warning", remote);
+			return remote;
+		};
 		const server = new Setting(containerEl)
 			.setName("Server URL")
 			.setDesc("Address of your local aw-server. The default port is 5600; the ActivityWatch testing server uses 5666.")
@@ -25,7 +33,10 @@ export class LinkActivityWatcherSettingTab extends PluginSettingTab {
 				text.setPlaceholder(DEFAULT_SETTINGS.serverUrl).setValue(s.serverUrl);
 				// Apply on blur/Enter, not per keystroke, so typing does not trigger a reconnect per character.
 				text.inputEl.addEventListener("change", () => {
-					void this.apply({ serverUrl: text.getValue() }).then(() => text.setValue(this.plugin.settings.serverUrl));
+					void this.apply({ serverUrl: text.getValue() }).then(() => {
+						text.setValue(this.plugin.settings.serverUrl);
+						if (showServerWarning()) new Notice(remoteWarning(this.plugin.settings.serverUrl), 10_000);
+					});
 				});
 			})
 			.addButton((button) =>
@@ -43,6 +54,8 @@ export class LinkActivityWatcherSettingTab extends PluginSettingTab {
 				}),
 			);
 		resultEl = server.descEl.createDiv({ cls: "link-activitywatcher-test-result" });
+		warningEl = server.descEl.createDiv({ cls: "link-activitywatcher-test-result" });
+		showServerWarning();
 
 		new Setting(containerEl).setName("Tracking").setHeading();
 
@@ -114,11 +127,16 @@ export class LinkActivityWatcherSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Send vault folder path")
-			.setDesc("Include the vault's absolute folder path (projectPath) in each event. The vault name is always sent.")
+			.setDesc("Include the vault's absolute folder path (projectPath) in each event. Off by default because the path usually contains your OS username. The vault name is always sent.")
 			.addToggle((t) => t.setValue(s.sendVaultPath).onChange((v) => this.apply({ sendVaultPath: v })));
 	}
 
 	private apply(patch: Partial<WatcherSettings>): Promise<void> {
 		return this.plugin.updateSettings(patch);
 	}
+}
+
+function remoteWarning(url: string): string {
+	const plain = /^http:/i.test(url) ? ", unencrypted," : "";
+	return `⚠ ${url} is not on this computer. Note paths, the vault name and your hostname will be sent to it over the network${plain} with every heartbeat.`;
 }

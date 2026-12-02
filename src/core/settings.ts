@@ -13,7 +13,8 @@ export interface WatcherSettings {
 	excludePatterns: string[];
 	// Folder globs whose matched folder name is sent as `project` instead of the vault name.
 	projectRules: string[];
-	// Include the vault's absolute folder path in event data.
+	// Include the vault's absolute folder path in event data. Off by default: it
+	// embeds the OS username and folder layout in every event.
 	sendVaultPath: boolean;
 	// Tracking switched off by the user (persisted, so it survives restarts).
 	paused: boolean;
@@ -27,7 +28,7 @@ export const DEFAULT_SETTINGS: WatcherSettings = {
 	trackFileEvents: true,
 	excludePatterns: [],
 	projectRules: [],
-	sendVaultPath: true,
+	sendVaultPath: false,
 	paused: false,
 };
 
@@ -53,6 +54,19 @@ export function normalizeServerUrl(raw: unknown): string {
 	if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
 	url = url.replace(/\/+$/, "").replace(/\/api\/0$/i, "");
 	return url;
+}
+
+// True when the URL points at this computer (localhost, 127.x.x.x, ::1).
+// Anything else receives note paths over the network, so the settings tab warns.
+export function isLoopbackUrl(url: string): boolean {
+	let host: string;
+	try {
+		host = new URL(url).hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	host = host.replace(/^\[|\]$/g, "");
+	return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
 export function parsePatterns(raw: unknown): string[] {

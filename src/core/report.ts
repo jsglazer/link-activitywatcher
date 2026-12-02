@@ -1,7 +1,7 @@
 // Pure data shaping for the ActivityWatch custom visualization
 // (aw-visualization/). No DOM, no fetch: the page passes in what aw-server returned.
 
-import { ACTIVITY_BUCKET_TYPE, WATCHER_NAME } from "./events";
+import { ACTIVITY_BUCKET_TYPE, WATCHER_NAME, activityBucketId } from "./events";
 
 export interface MergedEvent {
 	duration: number; // seconds
@@ -45,9 +45,17 @@ export const MAX_DAILY_PERIODS = 62;
 // Activity buckets written by this plugin (or the original aw-watcher-obsidian) for `hostname`.
 // Falls back to every such bucket when none carries that hostname.
 export function selectBuckets(buckets: Record<string, BucketInfo>, hostname: string): string[] {
-	const ours = Object.values(buckets).filter((b) => b.type === ACTIVITY_BUCKET_TYPE && (b.client === WATCHER_NAME || b.id.startsWith(`${WATCHER_NAME}_`)));
-	const forHost = ours.filter((b) => b.hostname === hostname || b.id === `${WATCHER_NAME}_${hostname}`);
+	const prefix = activityBucketId("");
+	const ours = Object.values(buckets).filter((b) => b.type === ACTIVITY_BUCKET_TYPE && (b.client === WATCHER_NAME || b.id.startsWith(prefix)));
+	const forHost = ours.filter((b) => b.hostname === hostname || b.id === activityBucketId(hostname));
 	return (forHost.length > 0 ? forHost : ours).map((b) => b.id).sort();
+}
+
+// The visualization widens its aw-webui grid column to the full row, but only
+// when that column is a real Bootstrap grid column holding nothing but our
+// iframe, so a changed aw-webui layout cannot resize anyone else's widget.
+export function canWidenColumn(className: string, iframesInColumn: number): boolean {
+	return iframesInColumn === 1 && /(?:^|\s)col-(?:(?:xs|sm|md|lg|xl|xxl)-)?(?:\d{1,2}|auto)(?:\s|$)/.test(className);
 }
 
 // One period per local calendar day from `start` (which already carries AW's

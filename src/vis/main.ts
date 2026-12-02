@@ -5,6 +5,7 @@
 import {
 	buildQuery,
 	buildTree,
+	canWidenColumn,
 	combineBuckets,
 	dayPeriods,
 	daySlices,
@@ -223,8 +224,9 @@ function fitFrame(): void {
 	try {
 		frame.style.width = "100%";
 		frame.style.border = "0";
-		const col = frame.closest<HTMLElement>("[class*='col-']");
-		col?.classList.add("col-md-12", "col-lg-12");
+		// Only touch the surrounding column when it is a Bootstrap grid column that holds our frame alone.
+		const col = frame.parentElement?.closest<HTMLElement>("[class*='col-']");
+		if (col && canWidenColumn(col.className, col.querySelectorAll("iframe").length)) col.classList.add("col-md-12", "col-lg-12");
 		const resize = () => (frame.style.height = `${document.documentElement.scrollHeight}px`);
 		new ResizeObserver(resize).observe(document.body);
 		resize();

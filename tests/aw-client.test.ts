@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AwClient, AwError, type HttpFn, type HttpRequest } from "../src/core/aw-client";
 import { activityEvent } from "../src/core/events";
 
@@ -49,5 +49,33 @@ describe("AwClient", () => {
 	it("rejects non-ActivityWatch replies from info()", async () => {
 		await expect(fake(200, "<html>").client.info()).rejects.toThrow(/not ActivityWatch/);
 		await expect(fake(200, '{"version":"v0.14.1","hostname":"h"}').client.info()).resolves.toEqual({ version: "v0.14.1", hostname: "h", testing: false });
+	});
+});
+
+describe("AwClient request timeout", () => {
+	it("rejects with an unreachable AwError when the server never answers", async () => {
+		vi.useFakeTimers();
+		try {
+			const client = new AwClient("http://h:5600", () => new Promise(() => undefined), 10_000);
+			const result = client.info().catch((e: unknown) => e);
+			await vi.advanceTimersByTimeAsync(10_000);
+			const err = await result;
+			expect(err).toBeInstanceOf(AwError);
+			expect((err as AwError).status).toBeNull();
+			expect((err as AwError).message).toMatch(/no reply after 10 s/);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("clears its timer when the request settles in time", async () => {
+		vi.useFakeTimers();
+		try {
+			await fake(200).client.heartbeat("b", 15, event);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
