@@ -25,7 +25,7 @@ Heartbeats for the open note go to the bucket `aw-watcher-obsidian_<hostname>` (
 | `projectPath` | Absolute vault folder (off by default; turn on in settings) |
 | `editor` / `editorVersion` | `Obsidian` and the Obsidian API version |
 
-A heartbeat is sent when you open a note and then every *N* seconds (default 10) while you are active. aw-server merges consecutive heartbeats for the same note into one event. When you switch notes, the note you are leaving gets one last heartbeat stamped at the moment of the switch, so its event runs right up to it instead of stopping at its last timer heartbeat (which would undercount every visit by up to one interval).
+A heartbeat is sent when you open a note and then every *N* seconds (default 10) while you are active. aw-server merges consecutive heartbeats for the same note into one event. When you switch notes, the note you are leaving gets one last heartbeat stamped at the moment of the switch, so its event runs right up to it instead of stopping at its last timer heartbeat (which would undercount every visit by up to one interval). Time spent on an excluded note, in another app, or idle is never credited to the note you were on before.
 
 With **Record file events** on, note create / rename / delete events are written to a separate bucket, `aw-watcher-obsidian-fileevents_<hostname>` (type `app.editor.fileevent`, keys as above plus `eventType` and `oldFile` for renames). They live in their own bucket so they never interrupt the activity timeline.
 
@@ -40,7 +40,9 @@ Heartbeats are sent only when all of these hold:
 - you have used the keyboard or mouse in Obsidian within the idle timeout (default 5 minutes; 0 disables it);
 - the open file does not match an exclusion pattern.
 
-If aw-server is not running when Obsidian starts, or stops later, the plugin keeps working and retries in the background (5 s, 10 s, 20 s … up to every 5 minutes). File events that happen while it is offline are kept (up to 200) and sent when it comes back. If you delete the bucket in the ActivityWatch web UI, it is recreated automatically.
+If aw-server is not running when Obsidian starts, or stops later, the plugin keeps working and retries in the background (5 s, 10 s, 20 s … up to every 5 minutes). A server that accepts the connection but does not answer within 10 seconds counts as offline too, so a hung aw-server cannot freeze reporting. File events that happen while it is offline are kept (up to 200), saved with the plugin's data so they survive an Obsidian restart, and sent when it comes back. While online, file events that arrive together (e.g. renaming a folder) are sent as one batch. If you delete the bucket in the ActivityWatch web UI, it is recreated automatically.
+
+Pausing takes effect immediately: anything already queued is not sent. File events recorded before the pause are held and sent after you resume.
 
 ## Status bar
 
@@ -89,7 +91,7 @@ Matched case-insensitively against the vault-relative path:
 
 | Command | What it does |
 | --- | --- |
-| **Reconnect to ActivityWatch** | Retry the connection now. |
+| **Reconnect to ActivityWatch** | Retry the connection now, abandoning any request that is still waiting on the server. |
 | **Pause / resume tracking** | Same as the status bar toggle. |
 
 ## Project dashboard inside ActivityWatch
@@ -109,7 +111,7 @@ Setup (once):
 2. Restart ActivityWatch (menu-bar icon → Quit, then reopen it).
 3. In the web UI open **Activity → Edit view → Add visualization**, choose **Custom visualization**, enter watcher name `aw-watcher-obsidian` and any title, then **Save**.
 
-The page sizes its own frame and spans the full row. It follows ActivityWatch's light/dark theme setting. Colors stay with a project across periods (stored per browser). It needs the Python `aw-server` that ships with ActivityWatch; `npm run build` rebuilds `aw-visualization/vis.js` from `src/vis/`.
+The page sizes its own frame and spans the full row (it only widens its ActivityWatch grid column when that column holds nothing but this visualization). It follows ActivityWatch's light/dark theme setting. Colors stay with a project across periods (stored per browser). It needs the Python `aw-server` that ships with ActivityWatch; `npm run build` rebuilds `aw-visualization/vis.js` from `src/vis/`.
 
 ## Seeing the data in ActivityWatch
 
@@ -121,7 +123,7 @@ The bucket name matches the original aw-watcher-obsidian plugin, so history reco
 
 ```
 npm install
-npm test        # headless Vitest suite for src/core
+npm test        # headless Vitest suite for src/core (incl. the connection/queue state machine in src/core/watcher.ts, run on fake timers)
 AW_LIVE_URL=http://127.0.0.1:5600 npm test   # also runs a test against a live aw-server (throwaway bucket, deleted afterwards)
 npm run build   # type-check + bundle to main.js
 ```
