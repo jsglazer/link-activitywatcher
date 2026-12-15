@@ -76,7 +76,7 @@ ActivityWatch's Editor section lists **Top projects**. By default the project is
 Classes/2026-B/*
 ```
 
-A note at `Classes/2026-B/Econ - PUBP 720/Inventory/Isoquants.md` is then reported with project `Econ - PUBP 720`, and each class gets its own line with its own total. Rules are folder globs (`*` = one folder, `**` = any depth; a trailing `/` or `/**` means the folder itself). The first matching rule wins, and notes outside every rule keep the vault name. The vault name is always sent separately as `vault`.
+A note at `Classes/2026-B/Econ-PUBP-720/Inventory/Isoquants.md` is then reported with project `Econ-PUBP-720`, and each class gets its own line with its own total. Rules are folder globs (`*` = one folder, `**` = any depth; a trailing `/` or `/**` means the folder itself). The first matching rule wins, and notes outside every rule keep the vault name. The vault name is always sent separately as `vault`.
 
 ### Exclusion patterns
 
